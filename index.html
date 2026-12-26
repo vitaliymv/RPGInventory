@@ -111,6 +111,75 @@
       </div>
     </section>
 
+    <!-- ===================== КОЛЕСО ФОРТУНИ ===================== -->
+    <section class="wheel-section" id="wheel-section" aria-label="Колесо фортуни">
+      <h2 class="wheel-section__title"><i class="fa-solid fa-dharmachakra"></i> КОЛЕСО ФОРТУНИ</h2>
+      <p class="wheel-section__sub">Крути безкоштовно скільки завгодно разів — кожне обертання дарує предмет!</p>
+
+      <div class="wheel-layout">
+        <!-- Ліва частина: саме колесо -->
+        <div class="wheel-stage">
+          <div class="wheel-wrap" id="wheel-wrap">
+            <div class="wheel-pointer" id="wheel-pointer" aria-hidden="true"></div>
+            <div class="wheel-ring">
+              <div class="wheel" id="wheel"></div>
+            </div>
+            <button class="wheel-hub" id="wheel-hub" type="button" aria-label="Крутити колесо">
+              <i class="fa-solid fa-star"></i>
+              <span>КРУТИ!</span>
+            </button>
+          </div>
+
+          <p class="wheel-progress" id="wheel-progress" aria-live="polite">Обери кількість обертань і натисни «Крутити»</p>
+          <div class="wheel-last" id="wheel-last" hidden></div>
+        </div>
+
+        <!-- Права частина: керування, шанси, статистика, історія -->
+        <div class="wheel-side">
+          <div class="wheel-panel">
+            <h3 class="wheel-panel__title"><i class="fa-solid fa-rotate"></i> Кількість обертань</h3>
+            <div class="spin-picker" id="spin-picker" role="radiogroup" aria-label="Кількість обертань">
+              <button type="button" class="spin-opt is-active" data-count="1" role="radio" aria-checked="true">×1</button>
+              <button type="button" class="spin-opt" data-count="2" role="radio" aria-checked="false">×2</button>
+              <button type="button" class="spin-opt" data-count="5" role="radio" aria-checked="false">×5</button>
+              <button type="button" class="spin-opt" data-count="10" role="radio" aria-checked="false">×10</button>
+            </div>
+            <button class="btn btn--primary btn--big" id="spin-btn" type="button">
+              <i class="fa-solid fa-dharmachakra"></i> <span id="spin-btn-text">Крутити колесо ×1</span>
+            </button>
+            <p class="wheel-free"><i class="fa-solid fa-gift"></i> Усе безкоштовно. Без лімітів і очікування!</p>
+          </div>
+
+          <div class="wheel-panel">
+            <h3 class="wheel-panel__title"><i class="fa-solid fa-percent"></i> Шанси випадіння</h3>
+            <ul class="chances" id="chances-list"></ul>
+          </div>
+
+          <div class="wheel-panel">
+            <h3 class="wheel-panel__title"><i class="fa-solid fa-chart-column"></i> Статистика колеса</h3>
+            <div class="wheel-stats">
+              <div class="stat-tile stat-tile--all">
+                <i class="fa-solid fa-rotate"></i>
+                <strong data-wstat="spins">0</strong><span>обертань</span>
+              </div>
+              <div class="stat-tile stat-tile--common"><strong data-wstat="common">0</strong><span>common</span></div>
+              <div class="stat-tile stat-tile--uncommon"><strong data-wstat="uncommon">0</strong><span>uncommon</span></div>
+              <div class="stat-tile stat-tile--rare"><strong data-wstat="rare">0</strong><span>rare</span></div>
+              <div class="stat-tile stat-tile--epic"><strong data-wstat="epic">0</strong><span>epic</span></div>
+              <div class="stat-tile stat-tile--legendary"><strong data-wstat="legendary">0</strong><span>legendary</span></div>
+            </div>
+          </div>
+
+          <div class="wheel-panel">
+            <h3 class="wheel-panel__title"><i class="fa-solid fa-clover"></i> Історія удачі</h3>
+            <ul class="history" id="history-list">
+              <li class="history__empty">Поки порожньо — крутни колесо!</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ===================== МІЙ ІНВЕНТАР ===================== -->
     <h2 class="section-title section-title--main"><i class="fa-solid fa-box-open"></i> Мій інвентар</h2>
 
@@ -259,6 +328,18 @@
       </div>
     </div>
   </div>
+
+  <!-- ============ МОДАЛКА: ВИГРАШ З КОЛЕСА ============ -->
+  <div class="modal" id="prize-modal" hidden>
+    <div class="modal__backdrop" data-close></div>
+    <div class="modal__box modal__box--prize" id="prize-box" role="dialog" aria-modal="true" aria-label="Твій виграш">
+      <button class="modal__close" type="button" data-close aria-label="Закрити"><i class="fa-solid fa-xmark"></i></button>
+      <div id="prize-content"></div>
+    </div>
+  </div>
+
+  <!-- Полотно для конфетті -->
+  <canvas id="confetti-canvas" aria-hidden="true"></canvas>
 
   <!-- Toast-повідомлення -->
   <div class="toasts" id="toasts" aria-live="polite"></div>

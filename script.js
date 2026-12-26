@@ -614,7 +614,438 @@ async function deleteItem() {
 }
 
 // ---------------------------------------------------------
-// 9. ПОДІЇ
+// 9. КОЛЕСО ФОРТУНИ
+// Правило: випадковість визначає JavaScript (rollPrize), а колесо лише
+// показує результат — воно зупиняється на секторі саме цієї рідкості.
+// Порядок кожного обертання:
+//   1) визначаємо предмет  2) зберігаємо його через POST /inventory/
+//   3) крутимо колесо до потрібного сектора  4) показуємо виграш
+// ---------------------------------------------------------
+
+// Порядок секторів за годинниковою стрілкою (від покажчика зверху)
+const RARITY_ORDER = ["common", "uncommon", "rare", "epic", "legendary"];
+const SECTOR_ANGLE = 360 / RARITY_ORDER.length;
+
+// Шанси випадіння, % (сума = 100)
+const RARITY_CHANCES = { common: 45, uncommon: 25, rare: 16, epic: 10, legendary: 4 };
+
+// Кольори секторів і конфетті
+const RARITY_COLORS = {
+  common: "#9aa3b5", uncommon: "#4ade80", rare: "#4aa8ff", epic: "#b266ff", legendary: "#ffc83a",
+};
+
+// Вбудований каталог предметів для колеса (quantity завжди 1)
+const WHEEL_POOL = {
+  common: [
+    { name: "Дерев'яний меч",   emoji: "🗡️", description: "Простий тренувальний меч для юних героїв." },
+    { name: "Кам'яна сокира",   emoji: "🪓", description: "Важка сокира, висічена з міцного каменю." },
+    { name: "Маленьке зілля",   emoji: "🧪", description: "Трохи відновлює здоров'я." },
+    { name: "Старий щит",       emoji: "🛡️", description: "Потертий, але ще надійний щит." },
+    { name: "Шкіряний шолом",   emoji: "⛑️", description: "Легкий шолом із міцної шкіри." },
+    { name: "Хлібна пайка",     emoji: "🍞", description: "Смачна їжа для довгої подорожі." },
+    { name: "Міцна мотузка",    emoji: "🪢", description: "Стане в пригоді в будь-якому поході." },
+    { name: "Дорожній факел",   emoji: "🔥", description: "Освітлює темні печери." },
+  ],
+  uncommon: [
+    { name: "Залізний меч",      emoji: "⚔️", description: "Надійний клинок із гартованого заліза." },
+    { name: "Срібний амулет",    emoji: "📿", description: "Захищає власника від дрібних чар." },
+    { name: "Зілля сили",        emoji: "⚗️", description: "Робить руки сильними на кілька хвилин." },
+    { name: "Мисливський лук",   emoji: "🏹", description: "Точний лук для далеких пострілів." },
+    { name: "Бронзовий щит",     emoji: "🛡️", description: "Блискучий щит, що витримує сильні удари." },
+    { name: "Мапа скарбів",      emoji: "🗺️", description: "На ній позначено щось цікаве!" },
+    { name: "Ключ від скрині",   emoji: "🗝️", description: "Відчиняє старі скрині в підземеллях." },
+    { name: "Яблуко бадьорості", emoji: "🍎", description: "Додає сил для нових пригод." },
+  ],
+  rare: [
+    { name: "Крижаний меч",        emoji: "❄️", description: "Клинок, що вкриває ворогів інеєм." },
+    { name: "Магічний посох",      emoji: "🪄", description: "Посилює будь-які закляття." },
+    { name: "Зілля дракона",       emoji: "🧪", description: "Дарує силу й відвагу дракона." },
+    { name: "Перстень швидкості",  emoji: "💍", description: "Той, хто його носить, біжить як вітер." },
+    { name: "Кристал магії",       emoji: "💎", description: "Кристал, що світиться чистою магією." },
+    { name: "Плащ-невидимка",      emoji: "🧥", description: "Робить героя непомітним для ворогів." },
+    { name: "Книга заклять",       emoji: "📖", description: "Містить десятки давніх чаклунських формул." },
+    { name: "Золотий ключ",        emoji: "🔑", description: "Відчиняє найсекретніші двері." },
+  ],
+  epic: [
+    { name: "Меч блискавки",     emoji: "⚡", description: "Кожен удар супроводжується громом." },
+    { name: "Посох вогню",       emoji: "🔥", description: "Викликає полум'я за помахом руки." },
+    { name: "Броня фенікса",     emoji: "🦅", description: "Вогняна броня, що лікує свого власника." },
+    { name: "Амулет безсмертя",  emoji: "🧿", description: "Один раз рятує від поразки." },
+    { name: "Темний артефакт",   emoji: "🔮", description: "Таємничий предмет із темної магії." },
+    { name: "Чоботи вітру",      emoji: "👢", description: "Дозволяють майже літати над землею." },
+    { name: "Гримуар магів",     emoji: "📕", description: "Заборонена книга найсильніших чаклунів." },
+    { name: "Лук зірок",         emoji: "🌠", description: "Стріли з нього летять, як падаючі зорі." },
+  ],
+  legendary: [
+    { name: "Меч дракона",            emoji: "🐲", description: "Легендарний клинок, викутий у вогні дракона." },
+    { name: "Корона короля",          emoji: "👑", description: "Той, хто її носить, керує цілим королівством." },
+    { name: "Серце фенікса",          emoji: "❤️", description: "Б'ється вогнем і воскрешає героя." },
+    { name: "Клинок часу",            emoji: "⏳", description: "Може на мить зупинити час." },
+    { name: "Кристал нескінченності", emoji: "💠", description: "Дає владу над усіма стихіями." },
+    { name: "Крила світла",           emoji: "👼", description: "Піднімають героя до самих хмар." },
+    { name: "Щит титана",             emoji: "🏛️", description: "Його не пробити жодною зброєю." },
+    { name: "Зоряна палиця",          emoji: "🌟", description: "У ній ховається сила цілого сузір'я." },
+  ],
+};
+
+// Резервний предмет — якщо раптом каталог порожній (щоб ніколи не було помилки)
+const FALLBACK_PRIZE = {
+  name: "Загадкова скриня", emoji: "🎁", rarity: "common", quantity: 1,
+  description: "Невеликий сюрприз від колеса фортуни.",
+};
+
+// Стан колеса (тільки в межах поточного сеансу сторінки)
+const wheelState = {
+  busy: false,                 // true, поки колесо крутиться — блокує повторний запуск
+  angle: 0,                    // накопичений кут повороту колеса
+  count: 1,                    // вибрана кількість обертань
+  spins: 0,                    // усього успішних обертань
+  counts: { common: 0, uncommon: 0, rare: 0, epic: 0, legendary: 0 },
+  history: [],                 // історія виграшів (не зберігається між сеансами)
+};
+
+const wheelEl = $("wheel");
+const wheelWrap = $("wheel-wrap");
+const spinBtn = $("spin-btn");
+const wheelHub = $("wheel-hub");
+const prizeModal = $("prize-modal");
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const prefersReducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// --- Випадковість (єдине місце, де вибирається результат) ---
+
+// Обирає рідкість за шансами. Якщо для рідкості немає предметів — її шанс
+// автоматично перерозподіляється між наявними категоріями.
+function rollRarity() {
+  const available = RARITY_ORDER.filter((r) => (WHEEL_POOL[r] || []).length > 0);
+  if (available.length === 0) return null;
+  const total = available.reduce((sum, r) => sum + RARITY_CHANCES[r], 0);
+  let roll = Math.random() * total;
+  for (const r of available) {
+    roll -= RARITY_CHANCES[r];
+    if (roll < 0) return r;
+  }
+  return available[available.length - 1];
+}
+
+// Визначає виграш: рідкість → випадковий предмет цієї рідкості
+function rollPrize() {
+  const rarity = rollRarity();
+  if (!rarity) return { ...FALLBACK_PRIZE };
+  const pool = WHEEL_POOL[rarity];
+  const base = pool[Math.floor(Math.random() * pool.length)];
+  return { name: base.name, description: base.description, quantity: 1, rarity, emoji: base.emoji };
+}
+
+// --- Збереження виграшу в SQLite через FastAPI (POST /inventory/) ---
+// Емодзі в backend не відправляємо — лише поля name, description, quantity, rarity.
+async function saveWinning(prize) {
+  const created = await apiCreate({
+    name: prize.name,
+    description: prize.description,
+    quantity: prize.quantity,
+    rarity: prize.rarity,
+  });
+  return { ...prize, id: created && created.id !== undefined ? created.id : "—" };
+}
+
+// --- Побудова колеса ---
+function buildWheel() {
+  const stops = RARITY_ORDER.map((r, i) => `${RARITY_COLORS[r]} ${i * SECTOR_ANGLE}deg ${(i + 1) * SECTOR_ANGLE}deg`);
+  wheelEl.style.background = `conic-gradient(from 0deg, ${stops.join(", ")})`;
+
+  wheelEl.innerHTML = RARITY_ORDER.map((r, i) => `
+    <div class="wheel__divider" style="transform: rotate(${i * SECTOR_ANGLE}deg)"></div>
+    <div class="wheel__label" style="transform: rotate(${i * SECTOR_ANGLE + SECTOR_ANGLE / 2}deg)">
+      <span><i class="fa-solid ${RARITY_INFO[r].icon}"></i>${RARITY_INFO[r].label}</span>
+    </div>`).join("");
+
+  // Шанси випадіння
+  $("chances-list").innerHTML = RARITY_ORDER.map((r) => `
+    <li class="rar-${r}">
+      <span class="chances__name">${RARITY_INFO[r].label}</span>
+      <div class="chances__bar"><span style="width:${RARITY_CHANCES[r]}%"></span></div>
+      <span class="chances__pct">${RARITY_CHANCES[r]}%</span>
+    </li>`).join("");
+}
+
+// --- Анімація колеса до сектора потрібної рідкості ---
+function animateWheelTo(rarity, fast) {
+  return new Promise((resolve) => {
+    const index = RARITY_ORDER.indexOf(rarity);
+    // Випадкова точка всередині сектора (але не ближче 14° до краю)
+    const spot = index * SECTOR_ANGLE + SECTOR_ANGLE / 2 + (Math.random() - 0.5) * (SECTOR_ANGLE - 28);
+    // Точка колеса на куті "spot" після повороту R опиняється на (spot + R).
+    // Покажчик зверху (0°), тому треба (spot + R) ≡ 0 (mod 360).
+    const targetMod = (360 - (spot % 360)) % 360;
+    const currentMod = ((wheelState.angle % 360) + 360) % 360;
+    const delta = (targetMod - currentMod + 360) % 360;
+    wheelState.angle += (fast ? 4 : 6) * 360 + delta;
+
+    const duration = fast ? 3200 : 5000;
+    wheelEl.style.transition = `transform ${duration}ms cubic-bezier(0.12, 0.6, 0.1, 1)`;
+    wheelEl.style.transform = `rotate(${wheelState.angle}deg)`;
+
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      wheelEl.removeEventListener("transitionend", onEnd);
+      resolve();
+    };
+    const onEnd = (e) => { if (e.target === wheelEl && e.propertyName === "transform") finish(); };
+    wheelEl.addEventListener("transitionend", onEnd);
+    setTimeout(finish, duration + 400); // запасний варіант, якщо transitionend не спрацює
+  });
+}
+
+// --- Конфетті та частинки (canvas) ---
+const confetti = { canvas: $("confetti-canvas"), parts: [], raf: null };
+
+function launchConfetti(amount, colors, origin) {
+  const c = confetti.canvas;
+  c.width = window.innerWidth;
+  c.height = window.innerHeight;
+  const ox = origin ? origin.x : c.width / 2;
+  const oy = origin ? origin.y : c.height * 0.3;
+  for (let i = 0; i < amount; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 4 + Math.random() * 10;
+    confetti.parts.push({
+      x: ox, y: oy,
+      vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - 5,
+      size: 5 + Math.random() * 7, rot: Math.random() * 6, vr: (Math.random() - 0.5) * 0.4,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      round: Math.random() < 0.35, life: 0, max: 90 + Math.random() * 70,
+    });
+  }
+  if (!confetti.raf) confetti.raf = requestAnimationFrame(tickConfetti);
+}
+
+function tickConfetti() {
+  const c = confetti.canvas;
+  const ctx = c.getContext("2d");
+  ctx.clearRect(0, 0, c.width, c.height);
+  confetti.parts = confetti.parts.filter((p) => p.life < p.max && p.y < c.height + 40);
+  for (const p of confetti.parts) {
+    p.life++;
+    p.vy += 0.28; p.vx *= 0.985; p.x += p.vx; p.y += p.vy; p.rot += p.vr;
+    ctx.globalAlpha = Math.max(0, 1 - p.life / p.max);
+    ctx.fillStyle = p.color;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.rot);
+    if (p.round) { ctx.beginPath(); ctx.arc(0, 0, p.size / 2, 0, Math.PI * 2); ctx.fill(); }
+    else ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2);
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+  confetti.raf = confetti.parts.length ? requestAnimationFrame(tickConfetti) : null;
+  if (!confetti.raf) ctx.clearRect(0, 0, c.width, c.height);
+}
+
+// Палітра конфетті для рідкості
+function confettiColors(rarity) {
+  if (rarity === "legendary") return ["#ffc83a", "#ffe08a", "#ff7a3b", "#ffffff"];
+  return [RARITY_COLORS[rarity], "#ffffff", "#ffe08a"];
+}
+const CONFETTI_AMOUNT = { common: 0, uncommon: 20, rare: 45, epic: 100, legendary: 240 };
+
+// --- Реакція на виграш одного обертання ---
+function celebrateSpin(prize, withBurst) {
+  // Світіння колеса кольором рідкості та "удар" покажчика
+  wheelWrap.style.setProperty("--glowc", RARITY_COLORS[prize.rarity]);
+  wheelWrap.classList.remove("is-glow");
+  void wheelWrap.offsetWidth; // перезапуск анімації
+  wheelWrap.classList.add("is-glow");
+  const pointer = $("wheel-pointer");
+  pointer.classList.remove("is-hit");
+  void pointer.offsetWidth;
+  pointer.classList.add("is-hit");
+
+  if (withBurst && !prefersReducedMotion()) {
+    const rect = wheelWrap.getBoundingClientRect();
+    const amount = Math.max(12, Math.round(CONFETTI_AMOUNT[prize.rarity] / 2));
+    launchConfetti(amount, confettiColors(prize.rarity), { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+  }
+
+  // Підпис під колесом
+  const last = $("wheel-last");
+  last.hidden = false;
+  last.className = `wheel-last rar-${prize.rarity}`;
+  last.innerHTML = `<span class="wheel-last__emoji">${escapeHtml(prize.emoji)}</span>
+    <span>Випало: ${escapeHtml(prize.name)} · <span style="color:var(--c)">${RARITY_INFO[prize.rarity].label}</span></span>`;
+}
+
+// --- Історія та статистика колеса ---
+function registerWin(prize) {
+  wheelState.spins += 1;
+  wheelState.counts[prize.rarity] += 1;
+  wheelState.history.unshift({ ...prize, time: new Date().toLocaleTimeString("uk-UA") });
+  if (wheelState.history.length > 100) wheelState.history.pop();
+  renderWheelStats();
+  renderHistory();
+}
+
+function renderWheelStats() {
+  document.querySelectorAll("[data-wstat]").forEach((el) => {
+    const key = el.dataset.wstat;
+    el.textContent = key === "spins" ? wheelState.spins : wheelState.counts[key];
+  });
+}
+
+function renderHistory() {
+  const list = $("history-list");
+  if (wheelState.history.length === 0) {
+    list.innerHTML = '<li class="history__empty">Поки порожньо — крутни колесо!</li>';
+    return;
+  }
+  list.innerHTML = wheelState.history.map((h) => `
+    <li class="rar-${h.rarity}">
+      <span class="history__emoji">${escapeHtml(h.emoji)}</span>
+      <span class="history__name">${escapeHtml(h.name)}<small>${RARITY_INFO[h.rarity].label}</small></span>
+      <span class="history__time">${escapeHtml(h.time)}</span>
+    </li>`).join("");
+}
+
+// --- Блокування інтерфейсу під час обертання ---
+function setWheelBusy(busy) {
+  wheelState.busy = busy;
+  spinBtn.disabled = busy;
+  wheelHub.disabled = busy;
+  document.querySelectorAll(".spin-opt").forEach((b) => (b.disabled = busy));
+  $("spin-btn-text").textContent = busy ? "Колесо крутиться..." : `Крутити колесо ×${wheelState.count}`;
+}
+
+function setSpinCount(count) {
+  wheelState.count = count;
+  document.querySelectorAll(".spin-opt").forEach((b) => {
+    const active = Number(b.dataset.count) === count;
+    b.classList.toggle("is-active", active);
+    b.setAttribute("aria-checked", String(active));
+  });
+  $("spin-btn-text").textContent = `Крутити колесо ×${count}`;
+}
+
+// --- Головна функція: запуск x1 / x2 / x5 / x10 (обертання йдуть ПО ЧЕРЗІ) ---
+async function startSpin() {
+  if (wheelState.busy) return; // захист від повторного запуску
+  const total = wheelState.count;
+  const results = [];
+  let failure = null;
+
+  setWheelBusy(true);
+  $("wheel-last").hidden = true;
+
+  try {
+    for (let i = 0; i < total; i++) {
+      $("wheel-progress").textContent = total > 1 ? `Обертання ${i + 1} з ${total}...` : "Колесо крутиться...";
+
+      const prize = rollPrize();               // 1. JS визначає рідкість і предмет
+      const saved = await saveWinning(prize);  // 2. зберігаємо в SQLite (кине помилку — виграшу не буде)
+      await animateWheelTo(saved.rarity, total > 1); // 3. колесо зупиняється на секторі саме цієї рідкості
+      registerWin(saved);                      // 4. історія + статистика
+      celebrateSpin(saved, total > 1);
+      results.push(saved);
+
+      if (i < total - 1) await sleep(prefersReducedMotion() ? 100 : 900); // пауза, щоб побачити результат
+    }
+  } catch (error) {
+    failure = error;
+    showToast(`Не вдалося зберегти предмет: ${error.message}`, "error");
+  } finally {
+    setWheelBusy(false);
+    $("wheel-progress").textContent = failure
+      ? "Обертання зупинено через помилку. Спробуй ще раз!"
+      : "Готово! Крути ще — це безкоштовно!";
+  }
+
+  if (results.length > 0) {
+    showPrizeModal(results, failure, total);
+    await refreshInventory(); // оновлюємо інвентар після завершення всіх обертань
+  }
+}
+
+// --- Модальне вікно з результатом ---
+function showPrizeModal(results, failure, requested) {
+  const best = results.reduce((a, b) => (RARITY_ORDER.indexOf(b.rarity) > RARITY_ORDER.indexOf(a.rarity) ? b : a)).rarity;
+  const box = $("prize-box");
+  RARITY_ORDER.forEach((r) => box.classList.remove(`rar-${r}`));
+  box.classList.add(`rar-${best}`);
+  box.classList.toggle("modal__box--single", results.length === 1);
+
+  let html;
+  if (results.length === 1) {
+    const p = results[0];
+    html = `
+      <div class="prize prize--${p.rarity}">
+        <div class="prize__rays"></div>
+        <h2 class="prize__title">ВІТАЄМО! ТИ ОТРИМАВ ПРЕДМЕТ!</h2>
+        <div class="prize__emoji">${escapeHtml(p.emoji)}</div>
+        <span class="badge">${RARITY_INFO[p.rarity].label}</span>
+        <h3 class="prize__name">${escapeHtml(p.name)}</h3>
+        <p class="prize__desc">${escapeHtml(p.description)}</p>
+        <div class="view__meta">
+          <div class="meta"><span>Кількість</span><strong>×${p.quantity}</strong></div>
+          <div class="meta"><span>ID предмета</span><strong>#${escapeHtml(p.id)}</strong></div>
+        </div>
+        <button class="btn btn--primary btn--big" type="button" data-close>Чудово!</button>
+      </div>`;
+  } else {
+    const chips = RARITY_ORDER
+      .map((r) => ({ r, n: results.filter((p) => p.rarity === r).length }))
+      .filter((x) => x.n > 0)
+      .map((x) => `<span class="prize__chip rar-${x.r}">${RARITY_INFO[x.r].label} ×${x.n}</span>`).join("");
+    const cards = results.map((p, i) => `
+      <div class="prize-card prize-card--${p.rarity} rar-${p.rarity}" style="animation-delay:${Math.min(i * 0.12, 1.4)}s">
+        <span class="prize-card__emoji">${escapeHtml(p.emoji)}</span>
+        <span class="prize-card__name">${escapeHtml(p.name)}</span>
+        <span class="badge">${RARITY_INFO[p.rarity].label}</span>
+      </div>`).join("");
+    const warn = failure
+      ? `<p class="prize__warn"><i class="fa-solid fa-triangle-exclamation"></i> Збережено ${results.length} із ${requested}. ${escapeHtml(failure.message)}</p>`
+      : "";
+    html = `
+      <div class="prize prize--${best}">
+        <div class="prize__rays"></div>
+        <h2 class="prize__title">ВІТАЄМО! ТИ ОТРИМАВ ПРЕДМЕТИ!</h2>
+        <div class="prize__summary">${chips}</div>
+        ${warn}
+        <div class="prize-grid">${cards}</div>
+        <button class="btn btn--primary btn--big" type="button" data-close>Чудово!</button>
+      </div>`;
+  }
+
+  $("prize-content").innerHTML = html;
+  openModal(prizeModal);
+
+  // Ефекти залежно від найкращої рідкості
+  if (!prefersReducedMotion() && CONFETTI_AMOUNT[best] > 0) {
+    launchConfetti(CONFETTI_AMOUNT[best], confettiColors(best));
+    if (best === "legendary") {
+      setTimeout(() => launchConfetti(160, confettiColors(best), { x: window.innerWidth * 0.2, y: window.innerHeight * 0.4 }), 350);
+      setTimeout(() => launchConfetti(160, confettiColors(best), { x: window.innerWidth * 0.8, y: window.innerHeight * 0.4 }), 700);
+    }
+  }
+}
+
+function initWheel() {
+  buildWheel();
+  renderWheelStats();
+  renderHistory();
+  setSpinCount(1);
+
+  spinBtn.addEventListener("click", startSpin);
+  wheelHub.addEventListener("click", startSpin);
+  $("spin-picker").addEventListener("click", (e) => {
+    const opt = e.target.closest(".spin-opt");
+    if (opt && !wheelState.busy) setSpinCount(Number(opt.dataset.count));
+  });
+}
+
+// ---------------------------------------------------------
+// 10. ПОДІЇ
 // ---------------------------------------------------------
 $("open-add-btn").addEventListener("click", () => openItemModal("add"));
 $("retry-btn").addEventListener("click", loadInventory);
@@ -654,11 +1085,12 @@ document.querySelectorAll(".modal").forEach((modal) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     deleteTargetId = null;
-    [itemModal, viewModal, deleteModal].forEach(closeModal);
+    [itemModal, viewModal, deleteModal, prizeModal].forEach(closeModal);
   }
 });
 
 // ---------------------------------------------------------
-// 10. СТАРТ
+// 11. СТАРТ
 // ---------------------------------------------------------
+initWheel();
 loadInventory();
