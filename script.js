@@ -10,6 +10,20 @@
 // ---------------------------------------------------------
 const API_URL = "http://127.0.0.1:8000";
 
+// Шляхи ендпоінтів авторизації. /me/ і /logout/ задано в умовах завдання;
+// шляхи реєстрації та входу — припущення (якщо у твоєму API вони інші — зміни тут):
+const AUTH_PATHS = { register: "/register/", login: "/login/", me: "/me/", logout: "/logout/" };
+
+// Ключі localStorage: токен, ім'я та список імен для швидкого входу (паролі не зберігаються!)
+const STORAGE_TOKEN = "gameInventory.token";
+const STORAGE_USERNAME = "gameInventory.username";
+const STORAGE_RECENT = "gameInventory.recentUsers";
+
+// Правила валідації
+const USERNAME_RE = /^[A-Za-z0-9_]{3,30}$/;
+const PASSWORD_MIN = 8;
+const PASSWORD_MAX = 128;
+
 // Скільки "місць" у рюкзаку (декоративний індикатор)
 const BACKPACK_CAPACITY = 30;
 
@@ -154,31 +168,110 @@ function showToast(message, type = "success") {
 // 6. ЗАПИТИ ДО API (Fetch API)
 // ---------------------------------------------------------
 
+// ---------------------------------------------------------
+// Сесія користувача (Bearer-токен)
+// У localStorage зберігаємо ЛИШЕ токен та ім'я користувача.
+// Пароль у frontend не зберігається ніколи.
+// ---------------------------------------------------------
+const auth = { token: null, username: null };
+
+function loadStoredAuth() {
+  try {
+    auth.token = localStorage.getItem(STORAGE_TOKEN) || null;
+    auth.username = localStorage.getItem(STORAGE_USERNAME) || null;
+  } catch (_) { auth.token = null; auth.username = null; }
+}
+
+function saveAuth(token, username) {
+  auth.token = token;
+  auth.username = username;
+  try {
+    localStorage.setItem(STORAGE_TOKEN, token);
+    localStorage.setItem(STORAGE_USERNAME, username);
+  } catch (_) { /* приватний режим: сесія діятиме до перезавантаження */ }
+}
+
+function clearAuth() {
+  auth.token = null;
+  auth.username = null;
+  try {
+    localStorage.removeItem(STORAGE_TOKEN);
+    localStorage.removeItem(STORAGE_USERNAME);
+  } catch (_) { /* ігноруємо */ }
+}
+
+// Залишає в тексті помилки сервера лише україномовні повідомлення
+// (англійські технічні тексти замінюємо на власні, зрозумілі).
+function friendlyDetail(details) {
+  return /[а-яіїєґ]/i.test(details) ? details : "";
+}
+
 // Перетворює HTTP-помилку (коли сервер відповів, але зі статусом 4xx/5xx)
-// у зрозумілий Error. FastAPI зазвичай повертає {"detail": "..."}.
-async function buildHttpError(response) {
+// у зрозумілий Error зі статусом. FastAPI зазвичай повертає {"detail": "..."}.
+async function buildHttpError(response, isPublic) {
   let details = "";
   try {
     const data = await response.json();
-    if (typeof data.detail === "string") {
-      details = data.detail;
-    } else if (Array.isArray(data.detail)) {
-      details = data.detail.map((d) => d.msg).join("; ");
-    }
+    if (typeof data.detail === "string") details = data.detail;
   } catch (_) { /* тіло відповіді не JSON — ігноруємо */ }
 
-  if (response.status === 404) return new Error(details || "Предмет не знайдено (404). Можливо, його вже видалили.");
-  if (response.status === 422) return new Error(details || "Сервер не прийняв дані (422).");
-  if (response.status >= 500) return new Error(details || `Помилка сервера (${response.status}).`);
-  return new Error(details || `Помилка запиту (${response.status}).`);
+  const status = response.status;
+  let message;
+  switch (status) {
+    case 400:
+      message = friendlyDetail(details) || "Цю дію зараз не можна виконати.";
+      break;
+    case 401:
+      message = isPublic ? "Неправильний логін або пароль." : "Сесію завершено. Увійди знову.";
+      break;
+    case 403:
+      message = "У тебе немає доступу до цього предмета.";
+      break;
+    case 404:
+      message = "Предмет не знайдено або в тебе немає до нього доступу.";
+      break;
+    case 409:
+      message = "Користувач із таким логіном уже існує. Придумай інший!";
+      break;
+    case 422:
+      message = "Сервер не прийняв дані. Перевір, чи все заповнено правильно.";
+      break;
+    case 429: {
+      const wait = Number(response.headers.get("Retry-After"));
+      message = wait > 0
+        ? `Забагато спроб входу. Зачекай ${Math.ceil(wait)} с і спробуй ще раз.`
+        : "Забагато спроб входу. Зачекай трохи й спробуй ще раз.";
+      break;
+    }
+    default:
+      message = status >= 500
+        ? "Помилка сервера. Спробуй ще раз трохи пізніше."
+        : `Щось пішло не так (код ${status}).`;
+  }
+
+  const error = new Error(message);
+  error.status = status;
+  return error;
 }
 
-// Спільна функція: виконує fetch, обробляє помилки мережі та HTTP,
-// повертає розібраний JSON (або null, якщо тіла відповіді немає).
+// Спільна функція для ВСІХ запитів до API.
+//  • сама додає заголовок Authorization: Bearer TOKEN (токен ніколи не йде в URL);
+//  • обробляє помилки мережі та HTTP-статуси (200, 201, 204, 400, 401, 404, 409, 422, 429, 500);
+//  • 204 / порожня відповідь → повертає null (JSON не читаємо);
+//  • якщо захищений запит отримав 401 — токен видаляється, показується екран входу.
+// Додаткові опції:
+//  public: true      — запит без токена (реєстрація, вхід, GET /)
+//  keepSession: true — не виходити автоматично при 401 (наприклад, під час виходу)
 async function apiRequest(path, options = {}) {
+  const { public: isPublic = false, keepSession = false, ...fetchOptions } = options;
+
+  const headers = new Headers(fetchOptions.headers || {});
+  if (!isPublic && auth.token) headers.set("Authorization", `Bearer ${auth.token}`);
+  fetchOptions.headers = headers;
+
   let response;
   try {
-    response = await fetch(`${API_URL}${path}`, options);
+    response = await fetch(`${API_URL}${path}`, fetchOptions);
   } catch (_) {
     // fetch кидає помилку, коли сервер недоступний (вимкнений backend, CORS тощо)
     const err = new Error("Немає зв'язку з сервером. Перевір, чи запущено FastAPI за адресою " + API_URL);
@@ -186,13 +279,28 @@ async function apiRequest(path, options = {}) {
     throw err;
   }
 
-  if (!response.ok) throw await buildHttpError(response);
+  if (!response.ok) {
+    const error = await buildHttpError(response, isPublic);
+    if (response.status === 401 && !isPublic && !keepSession) {
+      handleSessionExpired(); // токен недійсний → назад на екран входу
+      error.handled = true;   // повідомлення вже показано, дублювати не треба
+    }
+    throw error;
+  }
 
-  // DELETE може повернути порожню відповідь (204) — це нормально
+  // 204 No Content — успіх без тіла (наприклад, DELETE або logout)
   if (response.status === 204) return null;
   const text = await response.text();
   if (!text) return null;
   try { return JSON.parse(text); } catch (_) { return null; }
+}
+
+// Показує помилку у toast (якщо її ще не показано) і, якщо предмета вже немає
+// на сервері (404), тихо оновлює список, щоб "застарілу" картку прибрати.
+function reportError(error) {
+  if (error.handled) return;
+  showToast(error.message, "error");
+  if (error.status === 404 && auth.token) refreshInventory();
 }
 
 // Допоміжне: запит із JSON-тілом
@@ -205,7 +313,11 @@ function jsonOptions(method, data) {
 }
 
 // --- Окремі функції для кожного ендпоінта ---
-const apiCheck   = ()         => apiRequest("/");                                                          // GET /
+const apiCheck   = ()         => apiRequest("/", { public: true });                                        // GET /
+const apiRegister = (u, p)    => apiRequest(AUTH_PATHS.register, { ...jsonOptions("POST", { username: u, password: p }), public: true }); // POST реєстрація
+const apiLogin    = (u, p)    => apiRequest(AUTH_PATHS.login,    { ...jsonOptions("POST", { username: u, password: p }), public: true }); // POST вхід
+const apiMe       = ()        => apiRequest(AUTH_PATHS.me);                                                // GET /me/
+const apiLogout   = ()        => apiRequest(AUTH_PATHS.logout, { method: "POST", keepSession: true });     // POST /logout/
 const apiGetAll  = ()         => apiRequest("/inventory/");                                                // GET /inventory/
 const apiGetOne  = (id)       => apiRequest(`/inventory/${encodeURIComponent(id)}`);                      // GET /inventory/{id}
 const apiCreate  = (data)     => apiRequest("/inventory/", jsonOptions("POST", data));                     // POST /inventory/
@@ -260,6 +372,7 @@ async function loadInventory() {
     renderStats();
     renderInventory();
   } catch (error) {
+    if (error.handled) return; // 401: сесію завершено, екран входу вже показано
     allItems = [];
     renderStats();
     errorText.textContent = error.message;
@@ -278,7 +391,7 @@ async function refreshInventory() {
     setApiStatus("online", "Сервер на зв'язку");
     return true;
   } catch (error) {
-    showToast("Зміни збережено, але список не оновився: " + error.message, "error");
+    if (!error.handled) showToast("Зміни збережено, але список не оновився: " + error.message, "error");
     return false;
   }
 }
@@ -503,7 +616,7 @@ async function addItem(data) {
     showToast(`«${data.name}» додано до інвентарю!`, "success");
     await refreshInventory();
   } catch (error) {
-    showToast(error.message, "error");
+    reportError(error);
   } finally {
     setButtonBusy(submitBtn, false);
   }
@@ -519,7 +632,7 @@ async function editItem(id, data) {
     showToast(`«${data.name}» оновлено!`, "success");
     await refreshInventory();
   } catch (error) {
-    showToast(error.message, "error");
+    reportError(error);
   } finally {
     setButtonBusy(submitBtn, false);
   }
@@ -547,7 +660,7 @@ async function getItem(id) {
       </div>`;
   } catch (error) {
     closeModal(viewModal);
-    showToast(error.message, "error");
+    reportError(error);
   }
 }
 
@@ -574,7 +687,13 @@ async function useItem(id) {
     const updated = findItem(id);
     if (updated && Number(updated.quantity) <= 0) showToast("Предмет закінчився!", "info");
   } catch (error) {
-    showToast(error.message, "error");
+    if (error.status === 400) {
+      // Сервер не дозволив використати предмет (кількість уже 0)
+      showToast("Предмет закінчився!", "error");
+      refreshInventory();
+    } else {
+      reportError(error);
+    }
     setCardBusy(id, false);
   } finally {
     flash = null;
@@ -606,7 +725,7 @@ async function deleteItem() {
     showToast(`«${item ? item.name : "Предмет"}» видалено з інвентарю.`, "success");
     await refreshInventory();
   } catch (error) {
-    showToast(error.message, "error");
+    reportError(error);
   } finally {
     setButtonBusy(deleteConfirmBtn, false);
     $("delete-cancel-btn").disabled = false;
@@ -953,7 +1072,7 @@ async function startSpin() {
     }
   } catch (error) {
     failure = error;
-    showToast(`Не вдалося зберегти предмет: ${error.message}`, "error");
+    if (!error.handled) showToast(`Не вдалося зберегти предмет: ${error.message}`, "error");
   } finally {
     setWheelBusy(false);
     $("wheel-progress").textContent = failure
@@ -961,7 +1080,7 @@ async function startSpin() {
       : "Готово! Крути ще — це безкоштовно!";
   }
 
-  if (results.length > 0) {
+  if (results.length > 0 && auth.token) { // якщо сесію завершено під час обертання — модалку не показуємо
     showPrizeModal(results, failure, total);
     await refreshInventory(); // оновлюємо інвентар після завершення всіх обертань
   }
@@ -1045,7 +1164,323 @@ function initWheel() {
 }
 
 // ---------------------------------------------------------
-// 10. ПОДІЇ
+// 10. АВТОРИЗАЦІЯ: реєстрація, вхід, вихід, перевірка сесії
+// Вхід/вихід лише керують токеном. Сам доступ до предметів перевіряє
+// сервер: без дійсного токена він повертає 401 (див. apiRequest).
+// ---------------------------------------------------------
+const bootScreen = $("boot-screen");
+const authScreen = $("auth-screen");
+const appEl = $("app");
+const loginForm = $("login-form");
+const registerForm = $("register-form");
+const logoutModal = $("logout-modal");
+const logoutConfirmBtn = $("logout-confirm-btn");
+
+let authBusy = false;       // true, поки виконується запит входу/реєстрації
+let logoutMode = "logout";  // "logout" або "switch" (змінити акаунт)
+
+// Показує один із трьох екранів: "boot" | "auth" | "app"
+function showScreen(name) {
+  bootScreen.hidden = name !== "boot";
+  authScreen.hidden = name !== "auth";
+  appEl.hidden = name !== "app";
+  window.scrollTo(0, 0);
+}
+
+// Повністю очищає дані попереднього користувача (інвентар, колесо, фільтри, вікна),
+// щоб після зміни акаунта не лишилося нічого чужого.
+function resetSessionState() {
+  allItems = [];
+  seenIds.clear();
+  pendingIds.clear();
+  newItemId = null;
+  flash = null;
+  editingId = null;
+  deleteTargetId = null;
+
+  searchInput.value = "";
+  rarityFilter.value = "all";
+  sortSelect.value = "default";
+  renderStats();
+  setView("loading");
+
+  // Колесо: історія та статистика належать поточному сеансу користувача
+  wheelState.spins = 0;
+  Object.keys(wheelState.counts).forEach((r) => (wheelState.counts[r] = 0));
+  wheelState.history = [];
+  renderWheelStats();
+  renderHistory();
+  $("wheel-last").hidden = true;
+  $("wheel-progress").textContent = "Обери кількість обертань і натисни «Крутити»";
+
+  [itemModal, viewModal, deleteModal, prizeModal, logoutModal].forEach(closeModal);
+}
+
+// Сервер відповів 401 на захищений запит: токен недійсний або прострочений
+function handleSessionExpired() {
+  if (!auth.token) return; // уже вийшли (кілька запитів могли отримати 401 одночасно)
+  clearAuth();
+  resetSessionState();
+  showAuthScreen("login");
+  showToast("Сесію завершено. Увійди знову.", "info");
+}
+
+// ---- Швидкий вибір акаунта: зберігаємо лише ІМЕНА (без паролів і токенів) ----
+function getRecentUsers() {
+  try {
+    const list = JSON.parse(localStorage.getItem(STORAGE_RECENT) || "[]");
+    return Array.isArray(list) ? list.filter((n) => typeof n === "string" && USERNAME_RE.test(n)).slice(0, 5) : [];
+  } catch (_) { return []; }
+}
+
+function rememberUser(name) {
+  const list = [name, ...getRecentUsers().filter((n) => n !== name)].slice(0, 5);
+  try { localStorage.setItem(STORAGE_RECENT, JSON.stringify(list)); } catch (_) { /* ігноруємо */ }
+}
+
+function renderRecentUsers() {
+  const names = getRecentUsers();
+  $("recent-accounts").hidden = names.length === 0;
+  $("recent-chips").innerHTML = names.map((n) =>
+    `<button type="button" class="chip" data-user="${escapeHtml(n)}"><i class="fa-solid fa-user"></i> ${escapeHtml(n)}</button>`
+  ).join("");
+}
+
+// ---- Форми: помилки та вкладки ----
+function setAuthFieldError(inputId, errId, message) {
+  $(errId).textContent = message;
+  $(inputId).closest(".form-group").classList.toggle("invalid", Boolean(message));
+}
+
+function clearAuthErrors() {
+  authScreen.querySelectorAll(".form-error").forEach((el) => (el.textContent = ""));
+  authScreen.querySelectorAll(".form-group.invalid").forEach((el) => el.classList.remove("invalid"));
+  authScreen.querySelectorAll(".auth__banner").forEach((el) => (el.hidden = true));
+}
+
+// Банер із повідомленням у формі: type = "error" | "success"
+function showAuthBanner(form, message, type = "error") {
+  const banner = $(`${form}-banner`);
+  banner.textContent = message;
+  banner.className = `auth__banner auth__banner--${type}`;
+  banner.hidden = false;
+}
+
+function setAuthTab(tab) {
+  authScreen.querySelectorAll(".auth__tab").forEach((b) => {
+    const active = b.dataset.authTab === tab;
+    b.classList.toggle("is-active", active);
+    b.setAttribute("aria-selected", String(active));
+  });
+  loginForm.hidden = tab !== "login";
+  registerForm.hidden = tab !== "register";
+  clearAuthErrors();
+  renderRecentUsers();
+  setTimeout(() => $(tab === "login" ? "login-username" : "reg-username").focus(), 50);
+}
+
+// Показує екран входу з чистими полями (за потреби підставляє логін)
+function showAuthScreen(tab = "login", username = "") {
+  loginForm.reset();
+  registerForm.reset();
+  authScreen.querySelectorAll("[data-toggle-pass]").forEach((btn) => setPasswordVisible(btn, false));
+  showScreen("auth");
+  setAuthTab(tab);
+  if (username) $("login-username").value = username;
+}
+
+function setPasswordVisible(button, visible) {
+  const input = $(button.dataset.togglePass);
+  input.type = visible ? "text" : "password";
+  button.querySelector("i").className = visible ? "fa-solid fa-eye-slash" : "fa-solid fa-eye";
+  button.setAttribute("aria-label", visible ? "Сховати пароль" : "Показати пароль");
+}
+
+// ---- Валідація (як вимагає API) ----
+function validateUsername(value) {
+  if (!value) return "Вкажи логін.";
+  if (!USERNAME_RE.test(value)) return "Логін: 3–30 символів, лише латинські літери, цифри та _.";
+  return "";
+}
+
+function validatePassword(value) {
+  if (!value) return "Вкажи пароль.";
+  if (value.length < PASSWORD_MIN) return `Пароль має містити щонайменше ${PASSWORD_MIN} символів.`;
+  if (value.length > PASSWORD_MAX) return `Пароль не може бути довшим за ${PASSWORD_MAX} символів.`;
+  return "";
+}
+
+const SPINNER_HTML = (text) => `<i class="fa-solid fa-spinner fa-spin"></i> ${text}`;
+
+// ---- Вхід ----
+async function handleLogin(event) {
+  event.preventDefault();
+  if (authBusy) return; // захист від повторного натискання
+  clearAuthErrors();
+
+  const username = $("login-username").value.trim();
+  const password = $("login-password").value;
+  const userError = validateUsername(username);
+  const passError = validatePassword(password);
+  setAuthFieldError("login-username", "err-login-username", userError);
+  setAuthFieldError("login-password", "err-login-password", passError);
+  if (userError || passError) return;
+
+  authBusy = true;
+  setButtonBusy($("login-btn"), true, SPINNER_HTML("Входимо..."));
+  try {
+    // Сервер повертає { access_token, token_type, username }
+    const data = await apiLogin(username, password);
+    if (!data || !data.access_token) throw new Error("Сервер не повернув токен входу. Спробуй ще раз.");
+    completeLogin(data, username);
+  } catch (error) {
+    showAuthBanner("login", error.message);
+  } finally {
+    authBusy = false;
+    setButtonBusy($("login-btn"), false);
+  }
+}
+
+// Зберігає сесію й відкриває застосунок
+function completeLogin(data, typedName) {
+  const name = typeof data.username === "string" && data.username ? data.username : typedName;
+  saveAuth(data.access_token, name);
+  rememberUser(name);
+  loginForm.reset();
+  resetSessionState(); // перед завантаженням даних нового користувача
+  showApp();
+  showToast(`Ласкаво просимо, ${name}!`, "success");
+}
+
+// ---- Реєстрація ----
+async function handleRegister(event) {
+  event.preventDefault();
+  if (authBusy) return;
+  clearAuthErrors();
+
+  const username = $("reg-username").value.trim();
+  const password = $("reg-password").value;
+  const confirm = $("reg-confirm").value;
+  const userError = validateUsername(username);
+  const passError = validatePassword(password);
+  const confirmError = !passError && password !== confirm ? "Паролі не збігаються." : "";
+  setAuthFieldError("reg-username", "err-reg-username", userError);
+  setAuthFieldError("reg-password", "err-reg-password", passError);
+  setAuthFieldError("reg-confirm", "err-reg-confirm", confirmError);
+  if (userError || passError || confirmError) return;
+
+  authBusy = true;
+  setButtonBusy($("register-btn"), true, SPINNER_HTML("Створюємо акаунт..."));
+  try {
+    await apiRegister(username, password);
+    // Успіх: переходимо на вхід, підставляємо логін (пароль користувач вводить сам)
+    registerForm.reset();
+    setAuthTab("login");
+    $("login-username").value = username;
+    showAuthBanner("login", "Реєстрацію завершено! Тепер увійди у свій акаунт.", "success");
+    showToast("Акаунт створено! Тепер можна увійти.", "success");
+    setTimeout(() => $("login-password").focus(), 60);
+  } catch (error) {
+    if (error.status === 409) setAuthFieldError("reg-username", "err-reg-username", "Цей логін уже зайнятий.");
+    showAuthBanner("register", error.message);
+  } finally {
+    authBusy = false;
+    setButtonBusy($("register-btn"), false);
+  }
+}
+
+// ---- Застосунок після входу ----
+function showApp() {
+  showScreen("app");
+  $("current-username").textContent = auth.username || "Гравець";
+  loadInventory();
+}
+
+// ---- Вихід / зміна акаунта (з підтвердженням) ----
+function openLogoutModal(mode) {
+  if (wheelState.busy) {
+    showToast("Зачекай, поки колесо зупиниться.", "info");
+    return;
+  }
+  logoutMode = mode;
+  const name = auth.username || "поточного акаунта";
+  if (mode === "switch") {
+    $("logout-title").textContent = "Змінити акаунт?";
+    $("logout-text").textContent = `Ти вийдеш з акаунта ${name} і зможеш увійти в інший. Твої предмети збережуться на сервері.`;
+  } else {
+    $("logout-title").textContent = "Вийти з акаунта?";
+    $("logout-text").textContent = `Ти впевнений, що хочеш вийти з акаунта ${name}? Твої предмети збережуться на сервері.`;
+  }
+  openModal(logoutModal);
+}
+
+async function confirmLogout() {
+  if (logoutConfirmBtn.disabled) return;
+  setButtonBusy(logoutConfirmBtn, true, SPINNER_HTML("Виходимо..."));
+  $("logout-cancel-btn").disabled = true;
+
+  let serverProblem = false;
+  try {
+    await apiLogout(); // POST /logout/ — сервер анулює токен
+  } catch (error) {
+    // 401 означає, що токен уже недійсний — це нормально. Інакше повідомимо про проблему.
+    serverProblem = error.status !== 401;
+  } finally {
+    setButtonBusy(logoutConfirmBtn, false);
+    $("logout-cancel-btn").disabled = false;
+  }
+
+  // Локальні дані авторизації очищаємо завжди
+  const mode = logoutMode;
+  clearAuth();
+  resetSessionState();
+  showAuthScreen("login");
+  showToast(mode === "switch" ? "Обери інший акаунт або створи новий." : "Ти вийшов з акаунта. До зустрічі!", "success");
+  if (serverProblem) showToast("Сервер не підтвердив вихід, але на цьому пристрої ти вже вийшов.", "info");
+}
+
+// ---- Запуск: перевірка збереженої сесії через GET /me/ ----
+async function initAuth() {
+  loadStoredAuth();
+
+  // Події екрана входу
+  authScreen.querySelectorAll(".auth__tab").forEach((b) =>
+    b.addEventListener("click", () => { if (!authBusy) setAuthTab(b.dataset.authTab); }));
+  loginForm.addEventListener("submit", handleLogin);
+  registerForm.addEventListener("submit", handleRegister);
+  authScreen.addEventListener("click", (e) => {
+    const toggle = e.target.closest("[data-toggle-pass]");
+    if (toggle) setPasswordVisible(toggle, $(toggle.dataset.togglePass).type === "password");
+    const chip = e.target.closest(".chip[data-user]");
+    if (chip) { $("login-username").value = chip.dataset.user; $("login-password").focus(); }
+  });
+
+  // Події панелі користувача та вікна виходу
+  $("logout-btn").addEventListener("click", () => openLogoutModal("logout"));
+  $("switch-account-btn").addEventListener("click", () => openLogoutModal("switch"));
+  logoutConfirmBtn.addEventListener("click", confirmLogout);
+
+  if (!auth.token) {
+    showAuthScreen("login");
+    return;
+  }
+
+  showScreen("boot");
+  try {
+    const me = await apiMe(); // GET /me/ — токен додається автоматично
+    if (me && typeof me.username === "string" && me.username) saveAuth(auth.token, me.username);
+    resetSessionState();
+    showApp();
+  } catch (error) {
+    if (error.handled) return; // 401: токен видалено, екран входу вже показано
+    // Сервер недоступний чи інша помилка: токен залишаємо, застосунок покаже помилку з кнопкою повтору
+    resetSessionState();
+    showApp();
+  }
+}
+
+// ---------------------------------------------------------
+// 11. ПОДІЇ
 // ---------------------------------------------------------
 $("open-add-btn").addEventListener("click", () => openItemModal("add"));
 $("retry-btn").addEventListener("click", loadInventory);
@@ -1085,12 +1520,12 @@ document.querySelectorAll(".modal").forEach((modal) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     deleteTargetId = null;
-    [itemModal, viewModal, deleteModal, prizeModal].forEach(closeModal);
+    [itemModal, viewModal, deleteModal, prizeModal, logoutModal].forEach(closeModal);
   }
 });
 
 // ---------------------------------------------------------
-// 11. СТАРТ
+// 12. СТАРТ
 // ---------------------------------------------------------
 initWheel();
-loadInventory();
+initAuth(); // перевіряє збережений токен: або показує інвентар, або екран входу

@@ -17,7 +17,113 @@
   <!-- Декоративні зірки на фоні -->
   <div class="stars" aria-hidden="true"></div>
 
-  <div class="app">
+  <!-- ===================== ПЕРЕВІРКА ВХОДУ (при завантаженні) ===================== -->
+  <div class="boot" id="boot-screen">
+    <div class="spinner"></div>
+    <p>Перевіряємо твій вхід...</p>
+  </div>
+
+  <!-- ===================== ЕКРАН ВХОДУ / РЕЄСТРАЦІЇ ===================== -->
+  <section class="auth" id="auth-screen" hidden aria-label="Вхід в акаунт">
+    <div class="auth__card">
+      <div class="auth__logo"><i class="fa-solid fa-bag-shopping"></i></div>
+      <h1 class="auth__title">GAME INVENTORY</h1>
+      <p class="auth__sub">Твоя колекція пригод</p>
+
+      <div class="auth__tabs" role="tablist">
+        <button type="button" class="auth__tab is-active" data-auth-tab="login" role="tab" aria-selected="true">
+          <i class="fa-solid fa-right-to-bracket"></i> Вхід
+        </button>
+        <button type="button" class="auth__tab" data-auth-tab="register" role="tab" aria-selected="false">
+          <i class="fa-solid fa-user-plus"></i> Реєстрація
+        </button>
+      </div>
+
+      <!-- Форма входу -->
+      <form id="login-form" novalidate autocomplete="on">
+        <div class="auth__banner" id="login-banner" hidden></div>
+
+        <div class="form-group">
+          <label for="login-username"><span>Логін</span></label>
+          <input type="text" id="login-username" name="username" autocomplete="username" maxlength="30" placeholder="Player1" />
+          <small class="form-error" id="err-login-username"></small>
+        </div>
+
+        <div class="form-group">
+          <label for="login-password"><span>Пароль</span></label>
+          <div class="pass-wrap">
+            <input type="password" id="login-password" name="password" autocomplete="current-password" maxlength="128" placeholder="Твій пароль" />
+            <button type="button" class="pass-toggle" data-toggle-pass="login-password" aria-label="Показати пароль"><i class="fa-solid fa-eye"></i></button>
+          </div>
+          <small class="form-error" id="err-login-password"></small>
+        </div>
+
+        <div class="auth__recent" id="recent-accounts" hidden>
+          <span class="auth__recent-title"><i class="fa-solid fa-users"></i> Швидкий вибір акаунта:</span>
+          <div class="auth__chips" id="recent-chips"></div>
+        </div>
+
+        <button class="btn btn--primary btn--big" type="submit" id="login-btn">
+          <i class="fa-solid fa-right-to-bracket"></i> Увійти
+        </button>
+      </form>
+
+      <!-- Форма реєстрації -->
+      <form id="register-form" novalidate hidden autocomplete="on">
+        <div class="auth__banner" id="register-banner" hidden></div>
+
+        <div class="form-group">
+          <label for="reg-username"><span>Придумай логін</span></label>
+          <input type="text" id="reg-username" name="username" autocomplete="username" maxlength="30" placeholder="Player1" />
+          <small class="auth__hint">3–30 символів: латинські літери, цифри та _</small>
+          <small class="form-error" id="err-reg-username"></small>
+        </div>
+
+        <div class="form-group">
+          <label for="reg-password"><span>Придумай пароль</span></label>
+          <div class="pass-wrap">
+            <input type="password" id="reg-password" name="new-password" autocomplete="new-password" maxlength="128" placeholder="Мінімум 8 символів" />
+            <button type="button" class="pass-toggle" data-toggle-pass="reg-password" aria-label="Показати пароль"><i class="fa-solid fa-eye"></i></button>
+          </div>
+          <small class="form-error" id="err-reg-password"></small>
+        </div>
+
+        <div class="form-group">
+          <label for="reg-confirm"><span>Повтори пароль</span></label>
+          <div class="pass-wrap">
+            <input type="password" id="reg-confirm" name="confirm-password" autocomplete="new-password" maxlength="128" placeholder="Ще раз той самий пароль" />
+            <button type="button" class="pass-toggle" data-toggle-pass="reg-confirm" aria-label="Показати пароль"><i class="fa-solid fa-eye"></i></button>
+          </div>
+          <small class="form-error" id="err-reg-confirm"></small>
+        </div>
+
+        <button class="btn btn--primary btn--big" type="submit" id="register-btn">
+          <i class="fa-solid fa-user-plus"></i> Створити акаунт
+        </button>
+      </form>
+    </div>
+  </section>
+
+  <div class="app" id="app" hidden>
+
+    <!-- ===================== КОРИСТУВАЧ ===================== -->
+    <div class="userbar" id="userbar">
+      <div class="userbar__who">
+        <span class="userbar__avatar"><i class="fa-solid fa-user"></i></span>
+        <div>
+          <small>Ти граєш як</small>
+          <strong id="current-username">—</strong>
+        </div>
+      </div>
+      <div class="userbar__actions">
+        <button class="btn btn--ghost btn--sm" id="switch-account-btn" type="button">
+          <i class="fa-solid fa-users"></i> Змінити акаунт
+        </button>
+        <button class="btn btn--ghost btn--sm" id="logout-btn" type="button">
+          <i class="fa-solid fa-right-from-bracket"></i> Вийти
+        </button>
+      </div>
+    </div>
 
     <!-- ===================== ШАПКА ===================== -->
     <header class="hero">
@@ -324,6 +430,22 @@
         <button class="btn btn--ghost" type="button" data-close id="delete-cancel-btn">Скасувати</button>
         <button class="btn btn--danger" type="button" id="delete-confirm-btn">
           <i class="fa-solid fa-trash"></i> Так, видалити
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ МОДАЛКА: ПІДТВЕРДЖЕННЯ ВИХОДУ ============ -->
+  <div class="modal" id="logout-modal" hidden>
+    <div class="modal__backdrop" data-close></div>
+    <div class="modal__box modal__box--confirm" role="alertdialog" aria-modal="true" aria-labelledby="logout-title">
+      <div class="confirm__icon confirm__icon--calm"><i class="fa-solid fa-door-open"></i></div>
+      <h2 class="modal__title modal__title--center" id="logout-title">Вийти з акаунта?</h2>
+      <p class="confirm__text" id="logout-text"></p>
+      <div class="confirm__actions">
+        <button class="btn btn--ghost" type="button" data-close id="logout-cancel-btn">Залишитись</button>
+        <button class="btn btn--primary" type="button" id="logout-confirm-btn">
+          <i class="fa-solid fa-right-from-bracket"></i> Так, вийти
         </button>
       </div>
     </div>
